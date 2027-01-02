@@ -4,7 +4,7 @@ import {
 } from "./fixtures/testControls";
 import { jsonResponse, reportGroupResponse, runResponse } from "./apiFixtures";
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, test, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 
@@ -814,6 +814,21 @@ test("project navigation keeps Settings beside the theme control and opens Setti
 
   fireEvent.click(settings);
   expect(await findByTestId("llm-provider-manager")).toBeInTheDocument();
+
+  const bar = within(screen.getByTestId("workspace-topbar"));
+  expect(bar.getByText("p1")).toBeInTheDocument();
+  expect(bar.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-pressed", "true");
+  expect(bar.getAllByRole("tab").filter((tab) => tab.getAttribute("aria-selected") === "true")).toEqual([]);
+  fireEvent.click(bar.getByRole("tab", { name: "Tables" }));
+  expect(screen.getByTestId("llm-provider-manager")).toBeInTheDocument();
+  fireEvent.click(bar.getByRole("tab", { name: "Home" }));
+  expect(screen.queryByTestId("llm-provider-manager")).toBeNull();
+  expect(screen.getByRole("tab", { name: "Home" })).toHaveAttribute("aria-selected", "true");
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await findByTestId("llm-provider-manager");
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  expect(screen.queryByTestId("llm-provider-manager")).toBeNull();
 });
 
 test("an unconfigured project opens the new workspace with the import action", async () => {

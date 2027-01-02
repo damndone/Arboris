@@ -447,6 +447,8 @@ describe("Start-screen settings and Agent", () => {
     expectButton(/^Appearance/);
     expect(screen.queryByRole("button", { name: "Agent permissions" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add provider" })).toBeNull();
+    clickButton("Settings");
+    expect(await screen.findByRole("heading", { name: "Projects" })).toBeInTheDocument();
   });
 
   it("a first start asks how to work; working offline is remembered and leads to New project", async () => {

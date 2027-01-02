@@ -22,7 +22,8 @@ export const WORKSPACE_VIEWS: ReadonlyArray<{ id: ViewMode; label: string }> = [
 
 export interface WorkspaceTopbarProps {
   projectRoot: string;
-  view: ViewMode;
+  /** Null while Settings is open: no view is chosen and there is no map to search. */
+  view: ViewMode | null;
   /** Absent on project home, which has no map, stage or layout. */
   controls?: LayoutControls;
   /** Analysis-level actions (Rerun) from the shared action registry. */
@@ -124,9 +125,11 @@ export function WorkspaceTopbar({
           </button>
         </Segmented>
         )}
-        <button type="button" className="ws-icon-button" aria-label="Search (⌘K)" title="Search (⌘K)" onClick={openSearch}>
-          <SearchIcon />
-        </button>
+        {view !== null && (
+          <button type="button" className="ws-icon-button" aria-label="Search (⌘K)" title="Search (⌘K)" onClick={openSearch}>
+            <SearchIcon />
+          </button>
+        )}
         {onNewAnalysis && (
           <button
             type="button"
@@ -141,7 +144,7 @@ export function WorkspaceTopbar({
         {actions}
         {/* The user asked to keep the light / Auto / dark switch in the bar (review 2). */}
         <ThemeToggle />
-        <button type="button" className="ws-icon-button" aria-label="Settings" title="Settings" onClick={() => onOpenSettings()}>
+        <button type="button" className="ws-icon-button" aria-label="Settings" aria-pressed={view === null} title={view === null ? "Close settings" : "Settings"} onClick={() => onOpenSettings()}>
           <SettingsIcon />
         </button>
       </div>

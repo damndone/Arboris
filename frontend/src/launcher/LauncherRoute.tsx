@@ -5,6 +5,7 @@ import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { rootToSlug } from "../workbench/projectSlug";
 import { LlmProviderManager, OptionalAgent } from "../workbench/lazyViews";
 import { useAgentEnabled } from "../workbench/featureFlags";
+import { SettingsFrame } from "../settings/SettingsFrame";
 import { CreateProjectModal } from "./CreateProjectModal";
 import { listRecents, touchRecent } from "./recents";
 import { RecentProjectsPanel } from "./RecentProjectsPanel";
@@ -36,7 +37,12 @@ export function LauncherRoute() {
   }
 
   if (settings) {
-    return <LlmProviderManager openAt={settings === "providers" ? settings : undefined} onBack={() => setSettings(null)} />;
+    const close = () => setSettings(null);
+    return (
+      <SettingsFrame bar={<WorkspaceLauncherBar settingsOpen onOpenSettings={close} />}>
+        <LlmProviderManager openAt={settings === "providers" ? settings : undefined} onBack={close} />
+      </SettingsFrame>
+    );
   }
   return <StartScreen onOpenSettings={() => setSettings("index")} onConnect={() => setSettings("providers")} />;
 }
