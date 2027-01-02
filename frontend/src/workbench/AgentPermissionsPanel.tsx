@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ResponseOf, Schema } from "../apiTypes";
 import { getProjectAgentPermissions, saveProjectAgentPermissions } from "./agent/agentApi";
+import { useUnsavedChanges } from "../settings/unsavedChanges";
 import "./agentPermissions.css";
 
 type PermissionView = ResponseOf<"/projects/agent-permissions", "get">;
@@ -50,6 +51,7 @@ export function AgentPermissionsPanel({ projectRoot }: { projectRoot: string }) 
   }, [projectRoot, reload]);
 
   const dirty = Boolean(view && rules && JSON.stringify(view.rules) !== JSON.stringify(rules));
+  useUnsavedChanges(dirty);
 
   function edit(effect: Effect, items: Rule[]) {
     setRules((previous) => previous && { ...previous, [effect]: items });

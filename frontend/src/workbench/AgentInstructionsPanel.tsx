@@ -8,6 +8,7 @@ import { draftAgentInstructions, getAgentInstructions, saveAgentInstructions } f
 import type { ResponseOf } from "../apiTypes";
 import "./agentInstructions.css";
 import { Segmented } from "../theme/Segmented";
+import { useUnsavedChanges } from "../settings/unsavedChanges";
 
 type View = ResponseOf<"/agent/instructions", "get">;
 type Kind = "project" | "personal" | "guide";
@@ -29,9 +30,12 @@ export function AgentInstructionsPanel({ projectRoot }: { projectRoot: string })
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
 
-  const load = (next: View) => {
+  const unsavedLayers = view?.layers.filter((item) => (texts[item.kind] ?? "") !== item.content).map((item) => item.kind) ?? [];
+  useUnsavedChanges(unsavedLayers.length > 0);
+
+  const load = (next: View, keep: readonly string[] = []) => {
     setView(next);
-    setTexts(Object.fromEntries(next.layers.map((layer) => [layer.kind, layer.content])));
+    setTexts((old) => Object.fromEntries(next.layers.map((layer) => [layer.kind, keep.includes(layer.kind) ? old[layer.kind] : layer.content])));
   };
 
   useEffect(() => {
@@ -117,7 +121,7 @@ export function AgentInstructionsPanel({ projectRoot }: { projectRoot: string })
             className="ai-panel__primary"
             disabled={busy || !changed || tooLarge}
             onClick={() => void run(async () => {
-              load(await saveAgentInstructions(projectRoot, { kind: kind as "personal" | "project", content: text }));
+              load(await saveAgentInstructions(projectRoot, { kind: kind as "personal" | "project", content: text }), unsavedLayers.filter((item) => item !== kind));
               setStatus("Saved. New conversations will read it.");
             })}
           >

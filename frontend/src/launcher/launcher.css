@@ -686,6 +686,7 @@
 
   .launcher-dialog__actions button {
     flex: 1;
+    justify-content: center;
   }
 }
 
