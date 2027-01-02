@@ -148,7 +148,7 @@ export function PanelHost({
             color: "var(--label-secondary)",
             cursor: "pointer",
             writingMode: "vertical-rl",
-            fontSize: 11,
+            fontSize: "var(--text-caption)",
           }}
         >
             <PanelHostChevron direction="left" />
@@ -208,7 +208,7 @@ export function PanelHost({
                 background: "var(--bg-card-2)",
                 color: "var(--label-secondary)",
                 cursor: "pointer",
-                fontSize: 11,
+                fontSize: "var(--text-caption)",
               }}
             >
               <PanelHostChevron direction="right" />

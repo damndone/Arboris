@@ -3,6 +3,7 @@ import { displayTerm } from "../format/terms";
 import type { ForestViewModel, HeadSetNode } from "../lineage/api/graphViewTypes";
 import { formatRelativeTime } from "../lineage/runRail/runFormat";
 import { humanize } from "../workbench/views/tableViewData";
+import { groupCounts } from "../format/numbers";
 
 /** One saved coefficient, as the graph already reports it. */
 export interface KeyResult {
@@ -56,7 +57,7 @@ function started(run: Pick<RunSummary, "started_at">): number {
 /** A labelled part of a node card's lines, such as "n=" in "n=3,908 · y=wage". */
 function cardValue(node: HeadSetNode | undefined, prefix: string): string | null {
   const part = (node?.cardPreview?.lines ?? [])
-    .flatMap((line) => line.split(" · "))
+    .flatMap((line) => groupCounts(line).split(" · "))
     .find((text) => text.startsWith(prefix));
   return part ? part.slice(prefix.length).trim() : null;
 }
@@ -140,7 +141,7 @@ export function datasetOverviews(forest: ForestViewModel | null | undefined): Da
     .map((node) => ({
       nodeKey: node.nodeKey,
       name: node.cardPreview?.title ?? node.title,
-      size: node.summary?.replace(/^Raw:\s*/, "").replace(/ cols$/, " columns") ?? null,
+      size: node.summary ? groupCounts(node.summary).replace(/^Raw:\s*/, "").replace(/ cols$/, " columns") : null,
       runIds: node.runs,
     }));
 }

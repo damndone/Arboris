@@ -43,7 +43,7 @@ function TabLink({
           ? "2px solid var(--tint)"
           : "2px solid transparent",
         cursor: "pointer",
-        fontSize: 14,
+        fontSize: "var(--text-body)",
         fontWeight: isActive ? 600 : 400,
       }}
     >

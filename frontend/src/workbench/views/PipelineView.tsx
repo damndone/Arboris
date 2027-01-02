@@ -27,10 +27,10 @@ export function PipelineView() {
         overflow: "auto",
       }}
     >
-      <div style={{ fontSize: 18, color: "var(--label)", fontWeight: 600 }}>
+      <div style={{ fontSize: "var(--text-section)", color: "var(--label)", fontWeight: 600 }}>
         Pipeline view — coming in V2.0
       </div>
-      <div style={{ fontSize: 13, maxWidth: 420 }}>
+      <div style={{ fontSize: "var(--text-ui)", maxWidth: 420 }}>
         A flow/pipeline projection of the run's stages and operations.
         Selection, search, and node actions will work the same as the
         Graph view.
@@ -39,9 +39,8 @@ export function PipelineView() {
         <div
           style={{
             marginTop: 8,
-            fontSize: 12,
+            fontSize: "var(--text-small)",
             color: "var(--label-tertiary)",
-            fontFamily: "var(--font-mono, monospace)",
           }}
         >
           Selected: {state.selectedKey}

@@ -22,8 +22,9 @@
 .op-editor .op-head h2 {
   flex: 0 0 auto;
   margin: 0;
+  font-family: var(--font-serif);
   font-size: var(--text-title);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--tracking-tight);
 }
 
@@ -94,7 +95,7 @@
 
 .op-source dd {
   margin: 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   color: var(--label-secondary);
 }
 

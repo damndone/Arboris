@@ -1,5 +1,5 @@
 import type { ColumnPreview, ExcludedColumn } from "../api";
-import { formatEstimate } from "../format/numbers";
+import { formatCount, formatEstimate } from "../format/numbers";
 
 function previewNumber(value: string | number | undefined): string {
   if (typeof value === "string") return value;
@@ -72,7 +72,7 @@ export function ColumnRolePicker({
       {excludedColumns && excludedColumns.length > 0 && (
         <details className="excluded-columns">
           <summary>
-            {excludedColumns.length} column(s) excluded from auto-suggest
+            {excludedColumns.length} {excludedColumns.length === 1 ? "column" : "columns"} excluded from auto-suggest
           </summary>
           <ul>
             {excludedColumns.map((col) => (

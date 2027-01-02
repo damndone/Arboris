@@ -19,7 +19,7 @@ import { useProjectRootOptional } from "../../../workbench/ProjectRootContext";
 import { fetchRunDetail, type ModelResult, type CoefficientRecord } from "../../../api";
 import type { GraphViewNode, HeadSetNode } from "../../api/graphViewTypes";
 import { nobsBasis } from "../../../format/inference";
-import {formatPValue} from "../../../format/numbers";
+import { formatCount, formatPValue } from "../../../format/numbers";
 import { displayTerm, fittedLabel, parameterRole } from "../../../format/terms";
 import { MethodNotice } from "../../../runResult/EngineProvenanceNotice";
 import {CountModelResultCard} from "../../../runResult/CountModelResultCard";
@@ -108,7 +108,7 @@ export function buildEstimatedEquation(
     modelType.includes("panel") || modelType === "did" || modelType.includes("twfe");
   const metaParts: string[] = [];
   if (result.model_type) metaParts.push(fittedLabel(result) ?? result.model_type);
-  if (result.nobs !== undefined) metaParts.push(`n=${result.nobs}${nobsBasis(result)}`);
+  if (result.nobs !== undefined) metaParts.push(`n=${formatCount(result.nobs)}${nobsBasis(result)}`);
   if (result.r_squared != null) metaParts.push(`R²=${fmt(result.r_squared)}`);
   else if (result.pseudo_r2 != null) metaParts.push(`pseudo-R²=${fmt(result.pseudo_r2)}`);
   if (treatment || isPanelFamily) metaParts.push("entity/time fixed effects absorbed");
@@ -221,7 +221,7 @@ export function EstimatedEquationSection({ node }: { node: GraphViewNode }) {
     >
       <div
         className="ln-section-label"
-        style={{ marginBottom: 4, fontSize: 11, color: "var(--label-secondary)" }}
+        style={{ marginBottom: 4, fontSize: "var(--text-caption)", color: "var(--label-secondary)" }}
       >
         {equation.scalar ? "Estimated effect" : "Estimated equation"}
       </div>
@@ -229,7 +229,7 @@ export function EstimatedEquationSection({ node }: { node: GraphViewNode }) {
         data-testid="estimated-equation"
         style={{
           fontFamily: "var(--font-mono)",
-          fontSize: 12,
+          fontSize: "var(--text-small)",
           color: "var(--label)",
           lineHeight: 1.6,
           overflowWrap: "anywhere",
@@ -238,7 +238,7 @@ export function EstimatedEquationSection({ node }: { node: GraphViewNode }) {
         {equation.lhs} = {pieces}
       </div>
       {equation.meta && (
-        <div style={{ marginTop: 4, fontSize: 11, color: "var(--label-tertiary)" }}>
+        <div style={{ marginTop: 4, fontSize: "var(--text-caption)", color: "var(--label-tertiary)" }}>
           {equation.meta}
         </div>
       )}

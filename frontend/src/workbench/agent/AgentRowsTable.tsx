@@ -46,7 +46,7 @@ export function AgentRowsTable({ shown }: { shown: ShownRows }) {
   const last = shown.row_numbers[shown.row_numbers.length - 1];
   const cell = { padding: "1px 6px", textAlign: "left" as const, whiteSpace: "nowrap" as const };
   return (
-    <div data-testid="agent-shown-rows" className="wb-agent-terminal-line" data-role="tool" style={{ alignItems: "flex-start", fontSize: 12 }}>
+    <div data-testid="agent-shown-rows" className="wb-agent-terminal-line" data-role="tool" style={{ alignItems: "flex-start", fontSize: "var(--text-small)" }}>
       <span className="wb-agent-terminal-marker" aria-hidden="true">▦</span>
       <div style={{ minWidth: 0 }}>
         <div style={{ color: "var(--label-secondary)", marginBottom: 2 }}>

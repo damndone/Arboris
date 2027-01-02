@@ -76,13 +76,13 @@ export function ArmaGarchOperationSection({ node }: { node: GraphViewNode }) {
       </div>
       <div
         data-testid="arma-garch-op-explanation"
-        style={{ color: "var(--label-tertiary)", fontSize: 11, marginBottom: 8 }}
+        style={{ color: "var(--label-tertiary)", fontSize: "var(--text-caption)", marginBottom: 8 }}
       >
         The current run stays unchanged. Confirming forks a new child model.
       </div>
       <ArmaGarchControls columns={columns} preview={null} value={value} onChange={setValue} />
       {errors.length > 0 && (
-        <ul data-testid="arma-garch-op-errors" style={{ color: "var(--status-fails-fg)", fontSize: 11 }}>
+        <ul data-testid="arma-garch-op-errors" style={{ color: "var(--status-fails-fg)", fontSize: "var(--text-caption)" }}>
           {errors.map((message) => (
             <li key={message}>{message}</li>
           ))}

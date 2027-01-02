@@ -250,7 +250,7 @@
   overflow-wrap: anywhere;
 }
 
-.ws-conv__item[data-unread] .ws-conv__title { font-weight: 650; color: var(--tint-label); }
+.ws-conv__item[data-unread] .ws-conv__title { font-weight: 600; color: var(--tint-label); }
 
 .ws-conv__status {
   display: inline-block;
@@ -290,7 +290,7 @@
   background: transparent;
   color: var(--label);
   font: inherit;
-  font-size: var(--text-body);
+  font-size: var(--text-ui);
   text-align: left;
   cursor: pointer;
   overflow-wrap: anywhere;

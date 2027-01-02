@@ -198,7 +198,7 @@ export function SearchPalette() {
             background: "transparent",
             color: "var(--label)",
             font: "inherit",
-            fontSize: 15,
+            fontSize: "var(--text-section)",
             outline: "none",
           }}
         />
@@ -222,7 +222,7 @@ export function SearchPalette() {
               style={{
                 padding: 16,
                 color: "var(--label-tertiary)",
-                fontSize: 13,
+                fontSize: "var(--text-ui)",
               }}
             >
               No matches for "{input}"
@@ -233,7 +233,7 @@ export function SearchPalette() {
               style={{
                 padding: 16,
                 color: "var(--label-tertiary)",
-                fontSize: 13,
+                fontSize: "var(--text-ui)",
               }}
             >
               Type to search the run. ↑/↓ to navigate, Enter to open.
@@ -262,15 +262,14 @@ export function SearchPalette() {
                 cursor: "pointer",
                 textAlign: "left",
                 font: "inherit",
-                fontSize: 13,
+                fontSize: "var(--text-ui)",
               }}
             >
               <span
                 style={{
                   minWidth: 64,
-                  fontSize: 11,
+                  fontSize: "var(--text-caption)",
                   color: "var(--label-tertiary)",
-                  fontFamily: "var(--font-mono, monospace)",
                   textTransform: "uppercase",
                 }}
               >
@@ -280,9 +279,8 @@ export function SearchPalette() {
               {item.detail && (
                 <span
                   style={{
-                    fontSize: 11,
+                    fontSize: "var(--text-caption)",
                     color: "var(--label-tertiary)",
-                    fontFamily: "var(--font-mono, monospace)",
                   }}
                 >
                   {item.detail}
@@ -297,7 +295,7 @@ export function SearchPalette() {
             padding: "6px 12px",
             display: "flex",
             justifyContent: "space-between",
-            fontSize: 11,
+            fontSize: "var(--text-caption)",
             color: "var(--label-tertiary)",
           }}
         >

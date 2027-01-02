@@ -115,8 +115,7 @@ export function RawJsonModal({ open, onClose, node }: RawJsonModalProps) {
             id={RAW_JSON_TITLE_ID}
             style={{
               margin: 0,
-              fontFamily: "var(--font-serif)",
-              fontSize: 16,
+              fontSize: "var(--text-section)",
               fontWeight: 600,
               color: "var(--label)",
             }}
@@ -132,7 +131,7 @@ export function RawJsonModal({ open, onClose, node }: RawJsonModalProps) {
               background: "transparent",
               color: flash ? "var(--green)" : "var(--tint)",
               cursor: "pointer",
-              fontSize: 12,
+              fontSize: "var(--text-small)",
               fontFamily: "var(--font-mono)",
               padding: "4px 8px",
             }}
@@ -167,7 +166,7 @@ export function RawJsonModal({ open, onClose, node }: RawJsonModalProps) {
             margin: 0,
             padding: 18,
             fontFamily: "var(--font-mono)",
-            fontSize: 12,
+            fontSize: "var(--text-small)",
             color: "var(--label)",
             overflow: "auto",
             background: "var(--bg-canvas)",

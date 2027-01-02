@@ -10,6 +10,7 @@ import { targetKey, useLast, useOperationCatalog, useSelectedTarget, useTargetCh
 import "./manual.css";
 import "../dataView/dataView.css";
 import "./operations/operations.css";
+import { Segmented } from "../theme/Segmented";
 
 export type { ModelChoice, AnalysisTarget };
 export type AnalysisReplay = {
@@ -248,10 +249,10 @@ function OperationEditor({
       {choices?.length === 0 && <p className="op-note">Import data with New analysis first.</p>}
 
       {canResearch && (
-        <div className="op-mode dv-seg" role="group" aria-label="Analysis mode">
-          <button type="button" className="dv-seg__item" disabled={busy} aria-pressed={!research} onClick={() => chooseMode(false)}>Operations</button>
-          <button type="button" className="dv-seg__item" disabled={busy} aria-pressed={research} onClick={() => chooseMode(true)}>Research</button>
-        </div>
+        <Segmented className="op-mode" role="group" aria-label="Analysis mode">
+          <button type="button" disabled={busy} aria-pressed={!research} onClick={() => chooseMode(false)}>Operations</button>
+          <button type="button" disabled={busy} aria-pressed={research} onClick={() => chooseMode(true)}>Research</button>
+        </Segmented>
       )}
       {canResearch && research && (
         <ResearchIntent key={identity} projectRoot={projectRoot} target={target}

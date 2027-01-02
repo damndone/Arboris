@@ -138,12 +138,7 @@ describe("LlmProviderManager", () => {
 
     const manager = await findByTestId("llm-provider-manager");
     expect(manager).toHaveAttribute("role", "dialog");
-    expect(manager).toHaveStyle({
-      height: "100%",
-      flex: "1 1 0",
-      maxHeight: "100%",
-      overflowY: "auto",
-    });
+    expect(manager).toHaveClass("settings-page");
     expect(manager).toHaveTextContent("LLM providers");
     expect(getByTestId("llm-provider-list")).toBeInTheDocument();
     expect(getByTestId("llm-provider-active-deepseek")).toHaveTextContent("Active");

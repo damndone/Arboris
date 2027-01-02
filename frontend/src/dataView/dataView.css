@@ -26,37 +26,6 @@
   flex: 1;
 }
 
-/* Segmented control */
-.dv-seg {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: var(--radius-md);
-  background: var(--segment-track);
-}
-
-button.dv-seg__item.dv-seg__item {
-  height: 26px;
-  min-height: 0;
-  padding: 0 var(--space-3);
-  border: 0;
-  border-radius: calc(var(--radius-md) - 2px);
-  background: transparent;
-  color: var(--label-secondary);
-  font-size: var(--text-ui);
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--duration-fade) var(--ease-standard), color var(--duration-fade) var(--ease-standard);
-}
-
-button.dv-seg__item.dv-seg__item[aria-selected="true"],
-button.dv-seg__item.dv-seg__item[aria-pressed="true"],
-button.dv-seg__item.dv-seg__item[aria-checked="true"] {
-  background: var(--segment-thumb);
-  color: var(--label);
-  box-shadow: var(--shadow-1);
-}
-
 /* Inputs, selects and buttons share one height. */
 .dv-controls select,
 .dv-controls input:not([type="checkbox"]):not([type="radio"]),
@@ -583,7 +552,7 @@ button.dv-seg__item.dv-seg__item[aria-checked="true"] {
 
 .dv-var__name {
   display: block;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-weight: 600;
 }
 

@@ -345,7 +345,7 @@ export function CSDiagnosticsCard({
 
       <div>
         <span>Overall ATT</span>{" "}
-        <strong style={{ fontSize: 20 }}>{f(agg.simple.overall, 2)}</strong>{" "}
+        <strong style={{ fontSize: "var(--text-title)" }}>{f(agg.simple.overall, 2)}</strong>{" "}
         <span>SE {f(agg.simple.overall_se, 2)}</span>
         {band && band.length === 2 && (
           <span>

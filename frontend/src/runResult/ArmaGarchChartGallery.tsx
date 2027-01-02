@@ -46,8 +46,8 @@ function ModelComparisonSummary({ payload }: { payload: Record<string, unknown> 
   const arma = isRecord(comparison.arma_only) ? comparison.arma_only : {};
   return (
     <section aria-label="ARMA-GARCH vs ARMA-only validation summary" style={{ marginTop: 12 }}>
-      <h6 style={{ margin: "0 0 4px", fontSize: 12 }}>ARMA-GARCH vs ARMA-only validation summary</h6>
-      <table style={{ fontSize: 12, borderCollapse: "collapse" }}>
+      <h6 style={{ margin: "0 0 4px", fontSize: "var(--text-small)" }}>ARMA-GARCH vs ARMA-only validation summary</h6>
+      <table style={{ fontSize: "var(--text-small)", borderCollapse: "collapse" }}>
         <thead><tr><th>metric</th><th>ARMA-GARCH</th><th>ARMA-only</th></tr></thead>
         <tbody>
           {["rmse", "mae", "interval_coverage"].map((metric) => (
@@ -57,7 +57,7 @@ function ModelComparisonSummary({ payload }: { payload: Record<string, unknown> 
           ))}
         </tbody>
       </table>
-      <p className="muted" style={{ fontSize: 12, margin: "4px 0 0" }}>
+      <p className="muted" style={{ fontSize: "var(--text-small)", margin: "4px 0 0" }}>
         Comparable validation origins: {display(comparison.comparison_validation_n)}. Information
         criteria are not compared across the sequential ARMA-GARCH and ARMA-only strategies.
       </p>
@@ -68,7 +68,7 @@ function ModelComparisonSummary({ payload }: { payload: Record<string, unknown> 
 function Group({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div style={{ marginTop: 10 }}>
-      <h5 className="subhead" style={{ margin: 0, fontSize: 13 }}>
+      <h5 className="subhead" style={{ margin: 0, fontSize: "var(--text-ui)" }}>
         {title}
       </h5>
       {children}
@@ -125,11 +125,11 @@ export function ArmaGarchChartGallery({
 
   return (
     <div data-testid="arma-garch-chart-gallery">
-      <p className="muted" style={{ fontSize: 12, margin: "6px 0" }}>
+      <p className="muted" style={{ fontSize: "var(--text-small)", margin: "6px 0" }}>
         {loadedCount} chart artifacts loaded · {displayedPanels} displayed panels
       </p>
       {artifactIssues.length ? (
-        <div role="status" style={{ fontSize: 12 }}>
+        <div role="status" style={{ fontSize: "var(--text-small)" }}>
           {artifactIssues.map((issue) => <div key={issue}>{issue}</div>)}
         </div>
       ) : null}
@@ -235,7 +235,7 @@ export function ArmaGarchChartGallery({
           markKey="quantile_exception"
           ai={ai("rollingInterval")}
         />
-        <p className="muted" style={{ fontSize: 12, margin: "6px 0 0" }}>
+        <p className="muted" style={{ fontSize: "var(--text-small)", margin: "6px 0 0" }}>
           {rowsStatus(charts.quantileExceptions) === "ok"
             ? exceptions.length === 0
               ? `No lower-quantile exceptions were observed across ${rolling.length} validation origins. `

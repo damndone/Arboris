@@ -19,6 +19,7 @@ import { ResolverFailureState } from "../detail/ResolverFailureState";
 import { useResolvedNodeOperationContext } from "../detail/NodeOperationContextProvider";
 import { useRerun } from "../detail/RerunContext";
 import { NodeActionMenu } from "../graph/NodeActionMenu";
+import { groupCounts } from "../../format/numbers";
 
 interface DetailHeaderProps {
   node: GraphViewNode;
@@ -75,7 +76,7 @@ export function DetailHeader({
             data-testid="detail-header-state-chip"
             data-state={node.lifecycleState}
             style={{
-              fontSize: 10,
+              fontSize: "var(--text-caption)",
               textTransform: "uppercase",
               letterSpacing: "0.08em",
               fontWeight: 600,
@@ -106,7 +107,7 @@ export function DetailHeader({
         data-testid="detail-header-meta"
         className="dp-kind"
         style={{
-          fontSize: 10,
+          fontSize: "var(--text-caption)",
           textTransform: "uppercase",
           letterSpacing: "0.1em",
           color: "var(--label-tertiary)",
@@ -128,7 +129,6 @@ export function DetailHeader({
           <span
             className="id"
             style={{
-              fontFamily: "var(--font-mono)",
               color: "var(--label-secondary)",
               textTransform: "none",
               letterSpacing: 0,
@@ -142,7 +142,6 @@ export function DetailHeader({
         {ownerResolution && (
           <span
             style={{
-              fontFamily: "var(--font-mono)",
               color: "var(--label-tertiary)",
               textTransform: "none",
               letterSpacing: 0,
@@ -155,7 +154,6 @@ export function DetailHeader({
           <span
             key={warning}
             style={{
-              fontFamily: "var(--font-mono)",
               color: "var(--label-tertiary)",
               textTransform: "none",
               letterSpacing: 0,
@@ -173,7 +171,7 @@ export function DetailHeader({
       </h2>
       {(node.summary || run) && (
         <div className="dp-sub" title={run ? displayRunId : undefined}>
-          {[node.summary, run].filter(Boolean).join(" · ")}
+          {[node.summary && groupCounts(node.summary), run].filter(Boolean).join(" · ")}
         </div>
       )}
     </div>

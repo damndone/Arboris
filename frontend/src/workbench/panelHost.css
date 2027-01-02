@@ -86,13 +86,13 @@
 }
 
 .node-panel-floating .node-action-menu__trigger {
-  font-size: 19px;
+  font-size: var(--glyph-size);
   font-weight: 500;
 }
 
 .node-panel-floating .panel-window-drag-handle {
   cursor: grab;
-  font-size: 16px;
+  font-size: var(--glyph-size);
   letter-spacing: -3px;
 }
 

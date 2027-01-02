@@ -46,7 +46,7 @@ export function DIDDiagnosticsCard({ diagnostics }: { diagnostics: DIDDiagnostic
       <div className="ios-card-title">DID diagnostics</div>
       <div>
         <span>ATT</span>{" "}
-        <strong style={{ fontSize: 20 }}>{d.att.estimate.toFixed(2)}</strong>{" "}
+        <strong style={{ fontSize: "var(--text-title)" }}>{d.att.estimate.toFixed(2)}</strong>{" "}
         <span>SE {d.att.std_error.toFixed(2)} · p {d.att.pvalue.toFixed(3)} · 95%CI
           [{d.att.ci[0].toFixed(2)}, {d.att.ci[1].toFixed(2)}]</span>
       </div>

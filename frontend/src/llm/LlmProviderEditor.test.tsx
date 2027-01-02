@@ -100,12 +100,7 @@ describe("LlmProviderEditor", () => {
     render(<LlmProviderEditor provider={provider} onSaved={vi.fn()} onBack={vi.fn()} />);
 
     expect(getByTestId("llm-provider-editor")).toHaveAttribute("role", "dialog");
-    expect(getByTestId("llm-provider-editor")).toHaveStyle({
-      height: "100%",
-      flex: "1 1 0",
-      maxHeight: "100%",
-      overflowY: "auto",
-    });
+    expect(getByTestId("llm-provider-editor")).toHaveClass("settings-page");
     expect(getButton(/back/i)).toBeInTheDocument();
     expect(getButton(/cancel/i)).toBeInTheDocument();
     expect(getButton(/save/i)).toBeInTheDocument();

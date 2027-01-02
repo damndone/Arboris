@@ -9,7 +9,7 @@ import { ErrorBanner, Loading } from "../lineage/statusViews";
 import { WorkbenchStateProvider, type DocumentPanelMemory } from "./WorkbenchStateProvider";
 import { CompareProvider } from "../lineage/compare/CompareContext";
 import { LineageBridge } from "./LineageBridge";
-import { WorkspaceProjectStart } from "../workspace/WorkspaceProjectStart";
+import { VIEWS_NEEDING_DATA, WorkspaceProjectStart } from "../workspace/WorkspaceProjectStart";
 import { ProjectRootProvider } from "./ProjectRootContext";
 import { failureReason, isBlockingIssue } from "../workspace/runOverview";
 import { RailRefreshContext } from "./RailRefreshContext";
@@ -18,6 +18,9 @@ import { forestToGraphViewModel } from "./forestModel";
 import { ForestContext } from "./ForestContext";
 import { RerunProvider, type RerunArgs, type RerunReceipt } from "../lineage/detail/RerunContext";
 import { LlmProviderManager } from "./lazyViews";
+import { SettingsFrame } from "../settings/SettingsFrame";
+import { WorkspaceTopbar } from "../workspace/WorkspaceTopbar";
+import type { ViewMode } from "./state/urlSchema";
 import type { OpenSettings, SettingsSection } from "../settings/settingsSection";
 import { draftReducer, emptyRegistry } from "../lineage/drafts/draftRegistry";
 import { mergeDraftsIntoModel } from "../lineage/drafts/mergeDraftsIntoModel";
@@ -360,12 +363,37 @@ export function ForestWorkbench({
   });
 
   if (settings) {
+    const close = () => setSettings(null);
+    const leaveFor = (view: ViewMode) => {
+      const next = new URLSearchParams(searchParams);
+      next.set("view", view);
+      setSearchParams(next);
+      close();
+    };
     return (
-      <LlmProviderManager
-        projectRoot={projectRoot}
-        openAt={settings === "index" ? undefined : settings}
-        onBack={() => setSettings(null)}
-      />
+      <SettingsFrame
+        bar={
+          <WorkspaceTopbar
+            projectRoot={projectRoot}
+            view={null}
+            actions={null}
+            disabledViews={model !== null && model.nodes.length === 0 ? VIEWS_NEEDING_DATA : undefined}
+            onView={leaveFor}
+            onHome={() => leaveFor("home")}
+            onOpenSettings={close}
+            onNewAnalysis={() => {
+              close();
+              openGenesisWizard();
+            }}
+          />
+        }
+      >
+        <LlmProviderManager
+          projectRoot={projectRoot}
+          openAt={settings === "index" ? undefined : settings}
+          onBack={close}
+        />
+      </SettingsFrame>
     );
   }
   if (error !== null && forest === null) {
@@ -670,14 +698,14 @@ function BlockedRunNotice({
           background: "var(--bg-card-2)",
         }}
       >
-        <h1 style={{ margin: "0 0 8px", fontSize: 18 }}>Analysis blocked</h1>
+        <h1 style={{ margin: "0 0 8px", fontSize: "var(--text-section)" }}>Analysis blocked</h1>
         <p style={{ margin: "0 0 10px", color: "var(--label-secondary)" }}>
           This analysis was blocked before lineage was recorded.
         </p>
-        <p role="status" style={{ margin: 0, color: "var(--label)", fontSize: 14 }}>
+        <p role="status" style={{ margin: 0, color: "var(--label)", fontSize: "var(--text-body)" }}>
           {reason ?? "Check the inputs and start a new analysis. No analysis steps were recorded."}
         </p>
-        <p className="mono" style={{ margin: "14px 0 0", fontSize: 12, color: "var(--label-tertiary)" }}>
+        <p className="identifier" style={{ margin: "14px 0 0", fontSize: "var(--text-small)", color: "var(--label-tertiary)" }}>
           {projectRoot} · {runId}
         </p>
       </section>

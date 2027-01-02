@@ -6,6 +6,7 @@
 import { useCallback, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { ChevronIcon } from "./icons";
 import "./workspaceBottom.css";
+import { Segmented } from "../theme/Segmented";
 
 export interface BottomTab {
   id: string;
@@ -95,7 +96,7 @@ export function WorkspaceBottomPanel({ projectRoot, tabs, summary }: { projectRo
         />
       )}
       <div className="ws-bottom-panel__bar">
-        <div className="ws-bottom-panel__tabs" role="tablist" aria-label="Bottom panel">
+        <Segmented variant="bar" className="ws-bottom-panel__tabs" role="tablist" aria-label="Bottom panel">
           {tabs.map((tab) => (
             <button
               key={tab.id}
@@ -104,13 +105,12 @@ export function WorkspaceBottomPanel({ projectRoot, tabs, summary }: { projectRo
               id={`ws-bottom-tab-${tab.id}`}
               aria-selected={open && tab.id === active?.id}
               aria-controls={open && tab.id === active?.id ? "ws-bottom-body" : undefined}
-              className="ws-bottom-panel__tab"
               onClick={() => choose(tab.id)}
             >
               {tab.label}
             </button>
           ))}
-        </div>
+        </Segmented>
         {!open && summary && <span className="ws-bottom-panel__summary" title={summary}>{summary}</span>}
         <button
           type="button"

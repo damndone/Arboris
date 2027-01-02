@@ -229,7 +229,7 @@ function ReadOnlyOperation({
         <span
           style={{
             marginLeft: "auto",
-            fontSize: 11,
+            fontSize: "var(--text-caption)",
             color: "var(--label-tertiary)",
             fontStyle: "italic",
           }}
@@ -245,7 +245,7 @@ function ReadOnlyOperation({
           padding: 10,
           background: "var(--bg-card-2)",
           borderRadius: 8,
-          fontSize: 12,
+          fontSize: "var(--text-small)",
         }}
       >
         {schema.map((control) => (
@@ -267,14 +267,13 @@ function ReadOnlyControlRow({ control }: { control: EditableControl }) {
       data-testid={`operation-control-${control.key}`}
       style={{ display: "flex", gap: 8, alignItems: "baseline" }}
     >
-      <span style={{ minWidth: 120, color: "var(--label-tertiary)", fontSize: 11 }}>
+      <span style={{ minWidth: 120, color: "var(--label-tertiary)", fontSize: "var(--text-caption)" }}>
         {control.label}
       </span>
       <span
         style={{
           color: "var(--label)",
-          fontFamily: "var(--font-mono, monospace)",
-          fontSize: 12,
+          fontSize: "var(--text-small)",
         }}
       >
         {value}

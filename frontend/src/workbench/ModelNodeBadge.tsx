@@ -21,8 +21,7 @@ export function ModelNodeBadge({
         display: "inline-flex",
         gap: 4,
         alignItems: "center",
-        fontSize: 10,
-        fontFamily: "var(--font-mono)",
+        fontSize: "var(--text-caption)",
         color: "var(--label-tertiary)",
       }}
     >

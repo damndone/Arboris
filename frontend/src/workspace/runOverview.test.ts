@@ -42,7 +42,7 @@ describe("what an analysis did, on one line", () => {
   });
 
   it("lists the imported files with their size and use", () => {
-    expect(datasetOverviews(forest)).toEqual([{ nodeKey: "raw", name: "panel.csv", size: "3908 rows × 19 columns", runIds: ["a", "b"] }]);
+    expect(datasetOverviews(forest)).toEqual([{ nodeKey: "raw", name: "panel.csv", size: "3,908 rows × 19 columns", runIds: ["a", "b"] }]);
   });
 
   it("shortens long formulas and long failures without losing the full text", () => {

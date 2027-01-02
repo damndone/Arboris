@@ -462,7 +462,7 @@ export function StatisticalExplorationSection({ node }: { node: GraphViewNode })
                 <button type="button" data-testid="statistical-exploration-open-table" onClick={() => workbench?.dispatch.setView("table")}>
                   Open in Table
                 </button>
-                {savedExplorationArtifactId && <div style={{ color: "var(--label-tertiary)", fontSize: 11 }}>Table artifact: {savedExplorationArtifactId}</div>}
+                {savedExplorationArtifactId && <div style={{ color: "var(--label-tertiary)", fontSize: "var(--text-caption)" }}>Table artifact: {savedExplorationArtifactId}</div>}
                 {projectRoot && sourceRunId && <ExportLinks projectRoot={projectRoot} runId={sourceRunId} exports={exports} />}
               </>
             )}

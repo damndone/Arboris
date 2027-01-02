@@ -64,7 +64,7 @@ export function parseEngineProvenance(value: unknown): EngineProvenance | null {
 export function EngineProvenanceNotice({modelId, value}: {modelId: string; value: unknown}) {
   const provenance = parseEngineProvenance(value);
   if (!provenance) return null;
-  return <aside aria-label={`Estimation engine for ${modelId}`} style={{display: "flex", flexDirection: "column", gap: 4, minWidth: 0, fontSize: 12, color: "var(--label-secondary)", overflowWrap: "anywhere"}}>
+  return <aside aria-label={`Estimation engine for ${modelId}`} style={{display: "flex", flexDirection: "column", gap: 4, minWidth: 0, fontSize: "var(--text-small)", color: "var(--label-secondary)", overflowWrap: "anywhere"}}>
     <div className="engine-provenance-notice__row">
       <strong>Model: {modelId}</strong>
       <p>Requested engine: {provenance.requested}</p>

@@ -399,7 +399,7 @@ function RunResult({ projectRoot, runId, onError, onFailureAction }: Props) {
       <dl className="summary-list">
         <div>
           <dt>Run ID</dt>
-          <dd className="mono">{detail.run_id}</dd>
+          <dd className="identifier">{detail.run_id}</dd>
         </div>
         <div>
           <dt>Status</dt>
@@ -521,7 +521,7 @@ function RunResult({ projectRoot, runId, onError, onFailureAction }: Props) {
       <h3 className="subhead">Artifact counts</h3>
       <ul className="path-list" aria-label="artifact counts">
         {Object.entries(detail.artifact_counts).map(([type, count]) => (
-          <li key={type} className="mono">
+          <li key={type} className="identifier">
             {type}: {count}
           </li>
         ))}
@@ -678,7 +678,7 @@ function RunResult({ projectRoot, runId, onError, onFailureAction }: Props) {
                     >
                       {item.artifact_id}
                     </a>
-                    <span className="mono"> · {item.path}</span>
+                    <span className="identifier"> · {item.path}</span>
                     <span className="muted"> · {item.step}</span>
                   </li>
                 ))}

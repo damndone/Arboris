@@ -6,6 +6,7 @@ import { useProjectRootOptional } from "../../../workbench/ProjectRootContext";
 import { useWorkspaceCommands } from "../../../workspace/workspaceCommands";
 import type { GraphViewNode } from "../../api/graphViewTypes";
 import { useResolvedNodeOperationContext } from "../NodeOperationContextProvider";
+import { formatCount } from "../../../format/numbers";
 
 const PREFIX = "native-result:";
 const object = (value: unknown): Record<string, unknown> | null =>
@@ -50,7 +51,7 @@ function SavedResearchResult({ root, runId, artifactId, ledger }: {
         {commands && replay && <button type="button" className="op-link" onClick={() => commands.analyze("", replay)}>Rerun this analysis</button>}
         <a className="op-link" href={artifactUrl(root, runId, artifactId)} target="_blank" rel="noreferrer">Download result JSON</a>
         {ledger && !("error" in ledger) && <a className="op-link" href={artifactUrl(root, runId, ledger.artifactId)} target="_blank" rel="noreferrer">
-          Download full ledger CSV · {ledger.rowCount} periods
+          Download full ledger CSV · {formatCount(ledger.rowCount)} periods
         </a>}
       </div>
       {ledger && "error" in ledger && <p role="alert">Saved ledger reference is invalid.</p>}

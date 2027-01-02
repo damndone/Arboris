@@ -94,7 +94,7 @@ export function ArmaGarchDashboard({ artifacts, charts }: Props) {
     <section className="ios-group" aria-label="ARMA-GARCH result">
       <div className="panel-heading compact-heading">
         <h3 className="subhead">ARMA-GARCH Volatility Workbench</h3>
-        <span className="badge badge-neutral">{text(acceptance.overall_status)}</span>
+        <span className="badge badge-neutral">{text(acceptance.overall_status).replace(/_/g, " ")}</span>
       </div>
 
       <Block title="Overview">
@@ -284,7 +284,7 @@ export function ArmaGarchDashboard({ artifacts, charts }: Props) {
           </div>
           <div>
             <dt>Contract hash</dt>
-            <dd className="mono">Stored in every ts.* artifact</dd>
+            <dd className="identifier">Stored in every ts.* artifact</dd>
           </div>
         </dl>
       </Block>

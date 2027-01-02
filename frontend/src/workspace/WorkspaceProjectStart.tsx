@@ -13,6 +13,8 @@ import { WorkspaceTopbar } from "./WorkspaceTopbar";
 import type { OpenSettings } from "../settings/settingsSection";
 
 const NEEDS_DATA = "Import data first";
+/** What a project without data cannot open yet. */
+export const VIEWS_NEEDING_DATA = { data: NEEDS_DATA, table: NEEDS_DATA, report: NEEDS_DATA };
 
 export interface WorkspaceProjectStartProps {
   projectRoot: string;
@@ -49,7 +51,7 @@ export function WorkspaceProjectStart({
           projectRoot={projectRoot}
           view={current}
           actions={null}
-          disabledViews={{ data: NEEDS_DATA, table: NEEDS_DATA, report: NEEDS_DATA }}
+          disabledViews={VIEWS_NEEDING_DATA}
           onView={go}
           onHome={() => go("home")}
           onOpenSettings={onOpenSettings}

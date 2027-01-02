@@ -234,9 +234,13 @@
   color: var(--label);
 }
 
+.ws-icon-button[aria-label="Settings"][aria-pressed="true"] {
+  background: var(--bg-pressed);
+  color: var(--label);
+}
+
 .ws-icon-button:focus-visible,
-.ws-button:focus-visible,
-.ws-segmented__item:focus-visible {
+.ws-button:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
@@ -272,40 +276,6 @@
 
 .ws-button--primary:hover {
   background: var(--tint-fill-pressed);
-}
-
-.ws-segmented {
-  display: inline-flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-md);
-  background: var(--segment-track);
-}
-
-.ws-segmented__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  min-height: 0;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--label-secondary);
-  font-size: var(--text-ui);
-  font-weight: 400;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--duration-fade) var(--ease-standard);
-}
-
-.ws-segmented__item[aria-selected="true"],
-.ws-segmented__item[aria-pressed="true"] {
-  background: var(--segment-thumb);
-  color: var(--label);
-  font-weight: 500;
-  box-shadow: var(--shadow-1);
 }
 
 .ws-visually-hidden {
@@ -439,11 +409,6 @@
   flex-direction: column;
 }
 
-.ws-segmented__item[aria-disabled="true"] {
-  color: var(--label-tertiary);
-  cursor: not-allowed;
-}
-
 /* Start page: a project with no runs yet. */
 .ws-start {
   margin: auto;
@@ -454,8 +419,9 @@
 
 .ws-start__title {
   margin: 0;
+  font-family: var(--font-serif);
   font-size: var(--text-title);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--tracking-tight);
 }
 
@@ -490,7 +456,7 @@
 
 .ws-start__path {
   margin: var(--space-6) 0 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: var(--text-caption);
   color: var(--label-tertiary);
   overflow-wrap: anywhere;
@@ -566,13 +532,6 @@
   min-height: 0;
 }
 
-.ws-segmented--icons .ws-segmented__item {
-  position: relative;
-  width: 32px;
-  padding: 0;
-  justify-content: center;
-}
-
 /* v1.9.0 — right-click menu for selected text (SelectionMenu.tsx). */
 .ws-selection-menu {
   position: fixed;
@@ -638,7 +597,7 @@
   border-radius: 12px;
   background: var(--bg-card-2);
 }
-.ws-outcome h2 { margin: 0; font-size: 15px; color: var(--label); }
+.ws-outcome h2 { margin: 0; font-size: var(--text-section); color: var(--label); }
 .ws-outcome[data-status="failed"] h2,
 .ws-outcome[data-status="blocked"] h2 { color: var(--status-fails-fg); }
 .ws-outcome p { margin: 0; color: var(--label-secondary); overflow-wrap: anywhere; white-space: pre-wrap; max-height: 40vh; overflow-y: auto; }

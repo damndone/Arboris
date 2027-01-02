@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {formatPValue} from "../format/numbers";
+import { Segmented } from "../theme/Segmented";
 
 export const pValueText = (value: unknown) => formatPValue(typeof value === "number" ? value : null);
 
@@ -75,7 +76,7 @@ export function CandidateTable({ candidates, kind }: { candidates: JsonObject[];
           <thead><tr><th>Candidate</th><th>Order</th><th>AICc</th><th>BIC</th><th>Status</th></tr></thead>
           <tbody>{visible.map((candidate) => (
             <tr key={text(candidate.candidate_id)}>
-              <td className="mono">{text(candidate.candidate_id)}</td>
+              <td className="identifier">{text(candidate.candidate_id)}</td>
               <td>{kind === "mean" ? `(${text(candidate.p)}, ${text(candidate.q)})` : text(candidate.display_name)}</td>
               <td>{numberText(candidate.aicc)}</td>
               <td>{numberText(candidate.bic)}</td>
@@ -117,11 +118,11 @@ export function ArmaGarchResultCard({ artifacts }: Props) {
     <section className="ios-group" aria-label="ARMA-GARCH result">
       <div className="panel-heading compact-heading">
         <h3 className="subhead">ARMA-GARCH Volatility Workbench</h3>
-        <span className="badge badge-neutral">{text(acceptance.overall_status)}</span>
+        <span className="badge badge-neutral">{text(acceptance.overall_status).replace(/_/g, " ")}</span>
       </div>
-      <div role="tablist" className="run-result-tabs">
+      <Segmented role="tablist" aria-label="Result sections" className="run-result-tabs">
         {TABS.map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => setTab(name)}>{name}</button>)}
-      </div>
+      </Segmented>
 
       {tab === "Overview" && <div>
         <p><strong>{text(report.answer)}</strong></p>
@@ -176,7 +177,7 @@ export function ArmaGarchResultCard({ artifacts }: Props) {
       {tab === "Reproducibility" && <dl className="summary-list">
         <div><dt>Artifact manifest</dt><dd>{text(artifacts.artifactManifest?.status)}</dd></div>
         <div><dt>Structured artifacts before manifest</dt><dd>{text(artifacts.artifactManifest?.artifact_count_before_manifest)}</dd></div>
-        <div><dt>Contract hash</dt><dd className="mono">Stored in every ts.* artifact</dd></div>
+        <div><dt>Contract hash</dt><dd className="identifier">Stored in every ts.* artifact</dd></div>
       </dl>}
     </section>
   );

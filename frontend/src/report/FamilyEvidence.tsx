@@ -16,7 +16,7 @@ export type FamilyModelResult = ModelResult & {
 
 export type FamilyEvidenceArtifacts = Readonly<Record<string, unknown>>;
 
-const tableStyle = { fontSize: 12, borderCollapse: "collapse" as const };
+const tableStyle = { fontSize: "var(--text-small)", borderCollapse: "collapse" as const };
 const cellStyle = { padding: "2px 10px 2px 0", textAlign: "left" as const };
 
 function asRecord(value: unknown): EvidenceRecord | null {
@@ -89,7 +89,7 @@ function EvidenceSection({
 }) {
   return (
     <section aria-label={title} style={{ marginTop: 10, overflowX: "auto" }}>
-      <h4 style={{ fontSize: 12, margin: "0 0 5px" }}>{title}</h4>
+      <h4 style={{ fontSize: "var(--text-small)", margin: "0 0 5px" }}>{title}</h4>
       {children}
     </section>
   );
@@ -97,7 +97,7 @@ function EvidenceSection({
 
 function Unavailable({ label }: { label: string }) {
   return (
-    <p style={{ fontSize: 12, color: "var(--label-tertiary)", margin: 0 }}>
+    <p style={{ fontSize: "var(--text-small)", color: "var(--label-tertiary)", margin: 0 }}>
       {label} unavailable; no value was supplied by the typed result packet.
     </p>
   );
@@ -105,7 +105,7 @@ function Unavailable({ label }: { label: string }) {
 
 function KeyValueList({ values }: { values: Readonly<Record<string, unknown>> }) {
   return (
-    <dl style={{ display: "grid", gridTemplateColumns: "max-content 1fr", gap: "2px 12px", margin: 0, fontSize: 12 }}>
+    <dl style={{ display: "grid", gridTemplateColumns: "max-content 1fr", gap: "2px 12px", margin: 0, fontSize: "var(--text-small)" }}>
       {Object.entries(values).map(([key, value]) => (
         <div key={key} style={{ display: "contents" }}>
           <dt>{key}</dt>
@@ -215,7 +215,7 @@ function MultinomialEvidence({ model }: { model: FamilyModelResult }) {
   return (
     <>
       {hasBaseCategory
-        ? <p style={{ margin: "4px 0", fontSize: 12 }}>Base category: <strong>{baseCategory}</strong></p>
+        ? <p style={{ margin: "4px 0", fontSize: "var(--text-small)" }}>Base category: <strong>{baseCategory}</strong></p>
         : <Unavailable label="Base category" />}
       <EvidenceSection title="Relative risk ratios">
         {rrr.length === 0 ? <Unavailable label="Relative risk ratios" /> : (
@@ -272,7 +272,7 @@ function SurvivalEvidence({
   const hazardRatios = asValueEntries(model.hazard_ratios);
   if (!evidence) {
     return (
-      <p style={{ fontSize: 12, color: "var(--label-tertiary)", margin: 0 }}>
+      <p style={{ fontSize: "var(--text-small)", color: "var(--label-tertiary)", margin: 0 }}>
         Survival evidence unavailable; generic coefficient table remains available.
       </p>
     );
@@ -297,7 +297,7 @@ function SurvivalEvidence({
         </EvidenceSection>
       )}
       <EvidenceSection title="Censoring and time-to-event">
-        <p style={{ margin: "0 0 5px", fontSize: 12 }}>
+        <p style={{ margin: "0 0 5px", fontSize: "var(--text-small)" }}>
           Events: {displayValue(censoring?.events)} · Censored: {displayValue(censoring?.censored)}
         </p>
         <KeyValueList values={{
@@ -376,7 +376,7 @@ function QuantileEvidence({ model }: { model: FamilyModelResult }) {
           const coefficients = asRecordEntries(fit?.coefficients);
           return (
             <div key={key} style={{ marginBottom: 7 }}>
-              <strong style={{ fontSize: 12 }}>Quantile {key}{key === String(model.reference_quantile) ? " (reference)" : ""}</strong>
+              <strong style={{ fontSize: "var(--text-small)" }}>Quantile {key}{key === String(model.reference_quantile) ? " (reference)" : ""}</strong>
               {typeof fit?.inference_unavailable_reason === "string" && <div>{fit.inference_unavailable_reason}</div>}
               {coefficients.length === 0 ? <Unavailable label={`Quantile ${key}`} /> : (
                 <table style={tableStyle}><thead><tr><th style={cellStyle}>Term</th><th style={cellStyle}>Estimate</th><th style={cellStyle}>95% CI</th></tr></thead>
@@ -484,7 +484,7 @@ function FamilyEvidenceCard({
       data-testid={`family-evidence-${model.model_id}`}
       style={{ marginBottom: 16 }}
     >
-      <h3 style={{ fontSize: 14, margin: "0 0 7px" }}>
+      <h3 style={{ fontSize: "var(--text-body)", margin: "0 0 7px" }}>
         <span title={model.model_id}>{label}</span>
         {!fittedLabel(model) && <span style={{ color: "var(--label-tertiary)", fontWeight: 400 }}> ({model.model_id})</span>}
       </h3>

@@ -97,8 +97,7 @@ export function LineageChainSection({ node }: { node: GraphViewNode }) {
             background: "transparent",
             color: flash ? "var(--green)" : "var(--tint)",
             cursor: copyTarget ? "pointer" : "not-allowed",
-            fontSize: 11,
-            fontFamily: "var(--font-mono)",
+            fontSize: "var(--text-caption)",
             padding: "2px 6px",
           }}
         >
@@ -113,7 +112,7 @@ export function LineageChainSection({ node }: { node: GraphViewNode }) {
             flexWrap: "wrap",
             alignItems: "center",
             gap: 4,
-            fontSize: 12,
+            fontSize: "var(--text-small)",
           }}
         >
           {chain.map((n, i) => (
@@ -151,8 +150,7 @@ export function LineageChainSection({ node }: { node: GraphViewNode }) {
                       ? "var(--tint)"
                       : "var(--label)",
                   cursor: n.nodeKey === node.nodeKey ? "default" : "pointer",
-                  fontSize: 11,
-                  fontFamily: "var(--font-mono)",
+                  fontSize: "var(--text-caption)",
                   fontWeight: n.nodeKey === node.nodeKey ? 600 : 400,
                 }}
                 title={n.title}
@@ -166,7 +164,7 @@ export function LineageChainSection({ node }: { node: GraphViewNode }) {
                 <span
                   aria-hidden
                   data-testid={`lineage-sep-${i}`}
-                  style={{ color: "var(--label-tertiary)", fontSize: 11 }}
+                  style={{ color: "var(--label-tertiary)", fontSize: "var(--text-caption)" }}
                 >
                   {/* v1.6.11 — "+" between parallel siblings (same depth),
                    *  "→" only for real dependency steps. */}
@@ -180,8 +178,7 @@ export function LineageChainSection({ node }: { node: GraphViewNode }) {
         <div
           data-testid="lineage-chain-empty"
           style={{
-            fontFamily: "var(--font-mono)",
-            fontSize: 12,
+            fontSize: "var(--text-small)",
             color: "var(--label-tertiary)",
           }}
         >

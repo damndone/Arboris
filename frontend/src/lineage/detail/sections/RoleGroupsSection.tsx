@@ -66,8 +66,7 @@ export function RoleGroupsSection({ node }: { node: GraphViewNode }) {
             data-testid="role-tag"
             style={{
               marginLeft: "auto",
-              fontSize: 10,
-              fontFamily: "var(--font-mono)",
+              fontSize: "var(--text-caption)",
               color: "var(--label-tertiary)",
             }}
           >

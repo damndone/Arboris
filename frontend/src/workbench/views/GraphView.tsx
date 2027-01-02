@@ -193,7 +193,7 @@ export function GraphView() {
               zIndex: 8,
               padding: "6px 14px",
               borderRadius: 999,
-              fontSize: 12,
+              fontSize: "var(--text-small)",
               background: "var(--bg-elev)",
               color: "var(--label)",
               boxShadow: "var(--shadow-2)",
@@ -283,7 +283,7 @@ function LegacyStageHint({ onDismiss }: { onDismiss: () => void }) {
         padding: "8px 14px",
         background: "var(--orange-bg)",
         borderBottom: "1px solid var(--separator)",
-        fontSize: 12,
+        fontSize: "var(--text-small)",
         color: "var(--label-secondary)",
       }}
     >
@@ -300,7 +300,7 @@ function LegacyStageHint({ onDismiss }: { onDismiss: () => void }) {
           background: "transparent",
           color: "var(--label-tertiary)",
           cursor: "pointer",
-          fontSize: 12,
+          fontSize: "var(--text-small)",
           padding: "2px 6px",
         }}
       >
@@ -321,7 +321,7 @@ function LegacyBanner() {
       }}
       data-testid="legacy-banner"
     >
-      <div style={{ fontSize: 16, color: "var(--label)", marginBottom: 8 }}>
+      <div style={{ fontSize: "var(--text-section)", color: "var(--label)", marginBottom: 8 }}>
         No lineage data for this run
       </div>
       <div>

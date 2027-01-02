@@ -24,7 +24,7 @@ export function DecisionExpanded({ dp }: DecisionExpandedProps) {
       <div className="ln-section-label" style={{ marginBottom: 4 }}>
         {label}
       </div>
-      <div style={{ fontSize: 14, lineHeight: 1.5 }}>{content}</div>
+      <div style={{ fontSize: "var(--text-body)", lineHeight: 1.5 }}>{content}</div>
     </div>
   );
 
@@ -37,13 +37,13 @@ export function DecisionExpanded({ dp }: DecisionExpandedProps) {
         padding: 18,
       }}
     >
-      <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 14 }}>
+      <div style={{ fontSize: "var(--text-section)", fontWeight: 600, marginBottom: 14 }}>
         {d.title}
       </div>
 
       {sec(
         "Selected choice",
-        <div style={{ fontSize: 18, fontWeight: 600 }}>
+        <div style={{ fontSize: "var(--text-section)", fontWeight: 600 }}>
           {d.displaySelected(dp.selected)}
         </div>,
       )}
@@ -70,7 +70,7 @@ export function DecisionExpanded({ dp }: DecisionExpandedProps) {
             style={{
               margin: "4px 0 0 18px",
               color: "var(--label-secondary)",
-              fontSize: 13,
+              fontSize: "var(--text-ui)",
             }}
           >
             {evidence.map((e) => (
@@ -89,9 +89,9 @@ export function DecisionExpanded({ dp }: DecisionExpandedProps) {
         <div>
           <code
             style={{
-              fontFamily: "ui-monospace, SF Mono, monospace",
+              fontFamily: "var(--font-mono)",
               color: "var(--label-secondary)",
-              fontSize: 12.5,
+              fontSize: "var(--text-ui)",
             }}
           >
             ID: {dp.decision_id}
@@ -99,7 +99,7 @@ export function DecisionExpanded({ dp }: DecisionExpandedProps) {
           <div
             style={{
               color: "var(--label-tertiary)",
-              fontSize: 11.5,
+              fontSize: "var(--text-small)",
               marginTop: 4,
             }}
           >

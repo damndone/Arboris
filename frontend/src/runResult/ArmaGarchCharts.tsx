@@ -102,7 +102,7 @@ function Frame({
   };
   return (
     <figure style={{ margin: "12px 0 0" }}>
-      <figcaption className="muted" style={{ fontSize: 12, marginBottom: 2, display: "flex", gap: 6 }}>
+      <figcaption className="muted" style={{ fontSize: "var(--text-small)", marginBottom: 2, display: "flex", gap: 6 }}>
         <span>
           {title}
           {note ? <span> · {note}</span> : null}
@@ -239,12 +239,12 @@ function ChartAskAi({ title, spec }: { title: string; spec: ChartAiSpec }) {
         {status === "loading" ? "Asking AI…" : "Ask AI"}
       </button>
       {status === "loading" && (
-        <span style={{ marginLeft: 6, fontSize: 11, color: "var(--label-tertiary)" }}>
+        <span style={{ marginLeft: 6, fontSize: "var(--text-caption)", color: "var(--label-tertiary)" }}>
           Numeric source only · bounded preview
         </span>
       )}
       {status === "error" && (
-        <div role="alert" style={{ fontSize: 11, color: "var(--status-fails-fg)", marginTop: 4 }}>
+        <div role="alert" style={{ fontSize: "var(--text-caption)", color: "var(--status-fails-fg)", marginTop: 4 }}>
           {error}
         </div>
       )}
@@ -252,7 +252,7 @@ function ChartAskAi({ title, spec }: { title: string; spec: ChartAiSpec }) {
         <div
           data-testid={`chart-ask-ai-answer-${spec.artifactId}`}
           style={{
-            fontSize: 12,
+            fontSize: "var(--text-small)",
             marginTop: 6,
             padding: 8,
             whiteSpace: "pre-wrap",
@@ -270,7 +270,7 @@ function ChartAskAi({ title, spec }: { title: string; spec: ChartAiSpec }) {
 function EmptyChart({ title, reason }: { title: string; reason: string }) {
   return (
     <Frame title={title} exportable={false}>
-      <p className="muted" style={{ fontSize: 12, margin: 0 }}>
+      <p className="muted" style={{ fontSize: "var(--text-small)", margin: 0 }}>
         {reason}
       </p>
     </Frame>

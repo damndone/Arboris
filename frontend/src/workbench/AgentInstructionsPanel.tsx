@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { draftAgentInstructions, getAgentInstructions, saveAgentInstructions } from "./agent/agentApi";
 import type { ResponseOf } from "../apiTypes";
 import "./agentInstructions.css";
+import { Segmented } from "../theme/Segmented";
 
 type View = ResponseOf<"/agent/instructions", "get">;
 type Kind = "project" | "personal" | "guide";
@@ -69,7 +70,7 @@ export function AgentInstructionsPanel({ projectRoot }: { projectRoot: string })
       <p className="ai-panel__lead">
         The Agent reads these at the start of every new conversation, general to specific; the more specific one wins where they disagree.
       </p>
-      <div className="ai-panel__tabs" role="tablist" aria-label="Instruction layers">
+      <Segmented className="ai-panel__tabs" role="tablist" aria-label="Instruction layers">
         {TABS.map((item) => {
           const present = view.layers.find((entry) => entry.kind === item.kind)?.exists;
           return (
@@ -79,7 +80,7 @@ export function AgentInstructionsPanel({ projectRoot }: { projectRoot: string })
             </button>
           );
         })}
-      </div>
+      </Segmented>
       <p className="ai-panel__hint">{tab.hint}</p>
       <p className="ai-panel__path"><code>{layer.path}</code></p>
       <textarea

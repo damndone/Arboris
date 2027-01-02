@@ -13,6 +13,7 @@ import { ReportReadingView, factLabel, factValue, markersIn } from "./ReportEvid
 import { MethodNotices } from "../runResult/EngineProvenanceNotice";
 import { InfoHint } from "../theme/InfoHint";
 import "./manual.css";
+import { Segmented } from "../theme/Segmented";
 
 const EXPORTS: Array<{ format: string; label: string }> = [
   { format: "html", label: "Export HTML" },
@@ -147,10 +148,10 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
             }}
           />
           <div className="mr-toolbar">
-            <div className="mr-seg" role="group" aria-label="Report display">
+            <Segmented role="group" aria-label="Report display">
               <button type="button" aria-pressed={reading} onClick={() => setReading(true)} title="How the report reads, with values filled in">Preview</button>
               <button type="button" aria-pressed={!reading} onClick={() => setReading(false)} title="Write and change the text">Edit text</button>
-            </div>
+            </Segmented>
             {!reading && (
               <InfoHint label="About numbers in the text">
                 Numbers are kept as markers like [[v:f_…]] ({markers.length} here) and filled from the evidence when the report is shown or exported, so they stay exact. Delete a marker to drop its number.

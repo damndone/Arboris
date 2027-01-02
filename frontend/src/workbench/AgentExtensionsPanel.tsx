@@ -36,7 +36,7 @@ function ProjectExtensions({projectRoot}:{projectRoot:string}) {
         })}>{catalog.disabled.includes(entry.id)?"Enable":"Disable"} {entry.id}</button>
       </li>)}</ul>
       <label htmlFor="extension-manifest">Extension manifest JSON</label>
-      <textarea id="extension-manifest" rows={12} value={text} disabled={busy} style={{width:"100%",fontFamily:"var(--font-mono, monospace)"}}
+      <textarea id="extension-manifest" rows={12} value={text} disabled={busy} style={{width:"100%",fontFamily:"var(--font-mono)"}}
         onChange={e=>{setText(e.target.value);setReview(null);}} />
       <button type="button" disabled={busy || new TextEncoder().encode(text).length>64000} onClick={()=>void run(async()=>{
         const next=await reviewExtensions(projectRoot,JSON.parse(text));if(live.current)setReview(next);

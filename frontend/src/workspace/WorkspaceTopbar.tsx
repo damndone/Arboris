@@ -9,6 +9,7 @@ import { ThemeToggle } from "../theme";
 import type { LayoutControls } from "./WorkspaceShell";
 import { BrandIcon, LineageIcon, PlusIcon, ResultsIcon, SearchIcon, SettingsIcon, SidebarIcon } from "./icons";
 import "./workspaceTopbar.css";
+import { Segmented } from "../theme/Segmented";
 
 export const WORKSPACE_VIEWS: ReadonlyArray<{ id: ViewMode; label: string }> = [
   { id: "home", label: "Home" },
@@ -21,7 +22,8 @@ export const WORKSPACE_VIEWS: ReadonlyArray<{ id: ViewMode; label: string }> = [
 
 export interface WorkspaceTopbarProps {
   projectRoot: string;
-  view: ViewMode;
+  /** Null while Settings is open: no view is chosen and there is no map to search. */
+  view: ViewMode | null;
   /** Absent on project home, which has no map, stage or layout. */
   controls?: LayoutControls;
   /** Analysis-level actions (Rerun) from the shared action registry. */
@@ -79,13 +81,12 @@ export function WorkspaceTopbar({
         )}
       </div>
 
-      <div className="ws-segmented ws-topbar__views" role="tablist" aria-label="View">
+      <Segmented className="ws-topbar__views" role="tablist" aria-label="View">
         {WORKSPACE_VIEWS.map((item) => (
           <button
             key={item.id}
             type="button"
             role="tab"
-            className="ws-segmented__item"
             aria-selected={view === item.id}
             aria-disabled={disabledViews[item.id] ? true : undefined}
             title={disabledViews[item.id]}
@@ -97,14 +98,14 @@ export function WorkspaceTopbar({
             {item.label}
           </button>
         ))}
-      </div>
+      </Segmented>
 
       <div className="ws-topbar__end">
         {controls && (
-        <div className="ws-segmented ws-segmented--icons" role="group" aria-label="Layout">
+        <Segmented role="group" aria-label="Layout">
           <button
             type="button"
-            className="ws-segmented__item"
+            data-icon=""
             aria-pressed={controls.layout === "results"}
             title="Results first (⌘\)"
             onClick={() => controls.setLayout("results")}
@@ -114,7 +115,7 @@ export function WorkspaceTopbar({
           </button>
           <button
             type="button"
-            className="ws-segmented__item"
+            data-icon=""
             aria-pressed={controls.layout === "lineage"}
             title="Lineage first (⌘\)"
             onClick={() => controls.setLayout("lineage")}
@@ -122,11 +123,13 @@ export function WorkspaceTopbar({
             <LineageIcon />
             <span className="ws-visually-hidden">Lineage first</span>
           </button>
-        </div>
+        </Segmented>
         )}
-        <button type="button" className="ws-icon-button" aria-label="Search (⌘K)" title="Search (⌘K)" onClick={openSearch}>
-          <SearchIcon />
-        </button>
+        {view !== null && (
+          <button type="button" className="ws-icon-button" aria-label="Search (⌘K)" title="Search (⌘K)" onClick={openSearch}>
+            <SearchIcon />
+          </button>
+        )}
         {onNewAnalysis && (
           <button
             type="button"
@@ -141,7 +144,7 @@ export function WorkspaceTopbar({
         {actions}
         {/* The user asked to keep the light / Auto / dark switch in the bar (review 2). */}
         <ThemeToggle />
-        <button type="button" className="ws-icon-button" aria-label="Settings" title="Settings" onClick={() => onOpenSettings()}>
+        <button type="button" className="ws-icon-button" aria-label="Settings" aria-pressed={view === null} title={view === null ? "Close settings" : "Settings"} onClick={() => onOpenSettings()}>
           <SettingsIcon />
         </button>
       </div>

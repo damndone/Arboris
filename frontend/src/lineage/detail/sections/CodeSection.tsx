@@ -27,7 +27,7 @@ export function CodeSection({ node }: { node: GraphViewNode }) {
         <span
           style={{
             marginLeft: 8,
-            fontSize: 11,
+            fontSize: "var(--text-caption)",
             color: "var(--label-tertiary)",
           }}
         >
@@ -36,7 +36,7 @@ export function CodeSection({ node }: { node: GraphViewNode }) {
         <span
           style={{
             marginLeft: "auto",
-            fontSize: 11,
+            fontSize: "var(--text-caption)",
             color: "var(--label-tertiary)",
             fontStyle: "italic",
           }}
@@ -51,8 +51,8 @@ export function CodeSection({ node }: { node: GraphViewNode }) {
           padding: 12,
           background: "var(--code-bg)",
           borderRadius: 8,
-          fontSize: 12,
-          fontFamily: "var(--font-mono, monospace)",
+          fontSize: "var(--text-small)",
+          fontFamily: "var(--font-mono)",
           color: "var(--label)",
           overflowX: "auto",
           lineHeight: 1.5,

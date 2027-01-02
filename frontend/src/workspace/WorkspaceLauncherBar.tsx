@@ -6,7 +6,10 @@ import { BrandIcon, SettingsIcon } from "./icons";
 import "./workspace.css";
 import "./workspaceTopbar.css";
 
-export function WorkspaceLauncherBar({ onOpenSettings }: { onOpenSettings?: () => void }) {
+export function WorkspaceLauncherBar({ onOpenSettings, settingsOpen = false }: {
+  onOpenSettings?: () => void;
+  settingsOpen?: boolean;
+}) {
   return (
     <div className="ws-topbar__row ws-topbar__row--launcher" data-testid="workspace-launcher-bar">
       <div className="ws-topbar__start">
@@ -18,7 +21,7 @@ export function WorkspaceLauncherBar({ onOpenSettings }: { onOpenSettings?: () =
       <div className="ws-topbar__end">
         <ThemeToggle />
         {onOpenSettings ? (
-          <button type="button" className="ws-icon-button" aria-label="Settings" title="Settings" onClick={onOpenSettings}>
+          <button type="button" className="ws-icon-button" aria-label="Settings" aria-pressed={settingsOpen} title={settingsOpen ? "Close settings" : "Settings"} onClick={onOpenSettings}>
             <SettingsIcon />
           </button>
         ) : null}

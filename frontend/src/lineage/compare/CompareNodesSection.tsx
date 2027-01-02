@@ -41,7 +41,7 @@ export function CompareNodesSection({ node }: { node: GraphViewNode }) {
     if (!compare || !forest) return null;
     if (compare.pickingFromKey === nodeKey) {
       return (
-        <div style={{ fontSize: 12 }} data-testid="compare-picking-hint">
+        <div style={{ fontSize: "var(--text-small)" }} data-testid="compare-picking-hint">
           Click another node on the graph to compare with{" "}
           <strong>{node.title}</strong>.{" "}
           <button type="button" onClick={compare.cancelPick}>
@@ -56,7 +56,7 @@ export function CompareNodesSection({ node }: { node: GraphViewNode }) {
       const right = resolveContext(pair.targetKey);
       if (!left || !right) {
         return (
-          <div style={{ fontSize: 12, color: "var(--label-tertiary)" }} data-testid="compare-unresolvable">
+          <div style={{ fontSize: "var(--text-small)", color: "var(--label-tertiary)" }} data-testid="compare-unresolvable">
             One side of the comparison can no longer be resolved on this forest.{" "}
             <button type="button" onClick={compare.clear}>
               Clear

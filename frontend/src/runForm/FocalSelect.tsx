@@ -42,13 +42,13 @@ export function FocalSelect({ xColumns, focal, onChange, family }: FocalSelectPr
     >
       <summary
         style={{
-          fontSize: 11,
+          fontSize: "var(--text-caption)",
           color: "var(--label-secondary)",
           marginBottom: 4,
           padding: 0,
         }}
       >
-        Optional: choose focal explanatory variable(s)
+        Optional: choose focal explanatory variables
       </summary>
       <p className="field-hint" style={{ margin: "4px 0 6px" }}>
         Focal variables are the coefficients you care about most; leave this
@@ -58,7 +58,7 @@ export function FocalSelect({ xColumns, focal, onChange, family }: FocalSelectPr
         {xColumns.map((col) => (
           <label
             key={col}
-            style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}
+            style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: "var(--text-small)" }}
           >
             <input
               type="checkbox"

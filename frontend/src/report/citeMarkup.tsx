@@ -43,7 +43,7 @@ export function CiteChip({
           padding: "0 6px",
           margin: "0 2px",
           borderRadius: 999,
-          fontSize: 11,
+          fontSize: "var(--text-caption)",
           border: "1px solid var(--diff-removed)",
           color: "var(--diff-removed)",
         }}
@@ -63,7 +63,7 @@ export function CiteChip({
         padding: "0 6px",
         margin: "0 2px",
         borderRadius: 999,
-        fontSize: 11,
+        fontSize: "var(--text-caption)",
         border: "1px solid var(--separator)",
         background: "var(--bg-card-2)",
         // global `button` paints WHITE text; chips must use the label color.

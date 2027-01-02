@@ -68,7 +68,7 @@ export function RunDeletionDialog({
           boxShadow: "var(--shadow-modal)",
         }}
       >
-        <h2 id="run-deletion-title" style={{ margin: 0, fontSize: 18 }}>
+        <h2 id="run-deletion-title" style={{ margin: 0, fontSize: "var(--text-section)" }}>
           Delete Run permanently?
         </h2>
         <p style={{ margin: "10px 0 0", color: "var(--label-secondary)" }}>
@@ -88,7 +88,7 @@ export function RunDeletionDialog({
                 <li>{plural(preview.retained_shared_record_ids.length, "shared record")} will be retained</li>
               )}
             </ul>
-            <label htmlFor="run-deletion-confirmation" style={{ display: "block", fontSize: 13, fontWeight: 600 }}>
+            <label htmlFor="run-deletion-confirmation" style={{ display: "block", fontSize: "var(--text-ui)", fontWeight: 600 }}>
               Type {preview.run_id} to confirm
             </label>
             <input

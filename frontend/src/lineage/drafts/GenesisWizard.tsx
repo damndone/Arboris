@@ -73,6 +73,7 @@ import {
 } from "./ServerOwnedModelOptions";
 import type { Capabilities } from "../../capabilities/types";
 import type { Schema } from "../../apiTypes";
+import { formatCount } from "../../format/numbers";
 
 type BusyState =
   | "resume"
@@ -1171,7 +1172,7 @@ export function GenesisWizard({
         </label>
         {preview && (
           <p className="ios-hint" style={{ marginBottom: 0 }}>
-            {preview.rowCount} rows · {preview.columnCount} columns
+            {formatCount(preview.rowCount)} rows · {preview.columnCount} columns
           </p>
         )}
       </section>
@@ -1559,7 +1560,7 @@ export function GenesisWizard({
           )}
           {serverModelSchemaId && modelType !== "auto" && (
             <p className="ios-hint" data-testid="genesis-server-schema">
-              Server schema: <span className="mono">{serverModelSchemaId}</span>
+              Server schema: <span className="identifier">{serverModelSchemaId}</span>
             </p>
           )}
           <button
@@ -1579,7 +1580,7 @@ export function GenesisWizard({
           {validation && validation.checks.length > 0 && (
             <ul style={{ margin: "0 0 10px", paddingLeft: 18 }}>
               {validation.checks.map((check) => (
-                <li key={`${check.code}:${check.message}`} style={{ fontSize: 12 }}>
+                <li key={`${check.code}:${check.message}`} style={{ fontSize: "var(--text-small)" }}>
                   {check.level}: {check.message}
                 </li>
               ))}
